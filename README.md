@@ -1,3 +1,5 @@
 # OpenStagebox
 
-[S16 AES67 firmware](s16/README.md) targets the Behringer S16 P0AJA board. The FPGA and controller builds are for offline development; there is no installable update.
+[S16 controller](s16/README.md): STM32F103 firmware for a Behringer S16 running OpenAudioFPGA (AES67 with hardware PTP, AES70 preamp control). The FPGA design lives in OpenAudioFPGA.
+
+[S16/S32 USB flasher](flasher/README.md): install a matched stock v3.1 FPGA and MCU pair from macOS, Linux, or Windows.
