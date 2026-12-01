@@ -137,6 +137,5 @@ class FlasherTest(unittest.TestCase):
 
     def test_native_backend_loads_and_enumerates(self):
         # An empty allowlist guarantees this only enumerates, even on a bench with hardware attached.
-        with self.assertRaisesRegex(OSError, "No supported USB stagebox"):
-            with open_device(flasher.VID, ()):
-                self.fail("Opened a USB device with an empty allowlist")
+        with self.assertRaisesRegex(OSError, "No supported USB stagebox"), open_device(flasher.VID, ()):
+            self.fail("Opened a USB device with an empty allowlist")

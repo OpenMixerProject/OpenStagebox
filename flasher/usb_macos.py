@@ -1,6 +1,7 @@
 """IOKit USB calls for the stagebox HID bootloader on macOS."""
 
 import ctypes as C
+from collections import deque
 from contextlib import ExitStack, contextmanager
 from time import monotonic
 
@@ -9,7 +10,7 @@ from stagebox_usb import REPORT_SIZE, only_target
 U8, U16, U32, I32, PTR = C.c_uint8, C.c_uint16, C.c_uint32, C.c_int32, C.c_void_p
 P = C.POINTER
 NOT_OPEN = 0xE00002CD
-CALLBACK = C.CFUNCTYPE(None, PTR, I32, PTR)
+HID_CALLBACK = C.CFUNCTYPE(None, PTR, I32, PTR, I32, U32, PTR, C.c_long)
 
 
 class _UUID(C.Structure):
@@ -51,8 +52,19 @@ class _Native:
         self.iterator_next = _bind(io, "IOIteratorNext", U32, U32)
         self.release = _bind(io, "IOObjectRelease", I32, U32)
         self.registry_property = _bind(io, "IORegistryEntryCreateCFProperty", PTR, U32, PTR, PTR, U32)
+        self.registry_id = _bind(io, "IORegistryEntryGetRegistryEntryID", I32, U32, P(C.c_uint64))
+        self.parent_entry = _bind(io, "IORegistryEntryGetParentEntry", I32, U32, C.c_char_p, P(U32))
         self.create_plugin = _bind(io, "IOCreatePlugInInterfaceForService", I32, U32, PTR, PTR, P(PTR), P(I32))
         self.destroy_plugin = _bind(io, "IODestroyPlugInInterface", I32, PTR)
+        self.hid_create = _bind(io, "IOHIDDeviceCreate", PTR, PTR, U32)
+        self.hid_open = _bind(io, "IOHIDDeviceOpen", I32, PTR, U32)
+        self.hid_close = _bind(io, "IOHIDDeviceClose", I32, PTR, U32)
+        self.hid_register = _bind(io, "IOHIDDeviceRegisterInputReportCallback", None,
+                                  PTR, PTR, C.c_long, HID_CALLBACK, PTR)
+        self.hid_write = _bind(io, "IOHIDDeviceSetReportWithCallback", I32,
+                               PTR, I32, C.c_long, PTR, C.c_long, C.c_double, HID_CALLBACK, PTR)
+        self.hid_schedule = _bind(io, "IOHIDDeviceScheduleWithRunLoop", None, PTR, PTR, PTR)
+        self.hid_unschedule = _bind(io, "IOHIDDeviceUnscheduleFromRunLoop", None, PTR, PTR, PTR)
         self.constant_uuid = _bind(cf, "CFUUIDGetConstantUUIDWithBytes", PTR, PTR, *([U8] * 16))
         self.cf_string = _bind(cf, "CFStringCreateWithCString", PTR, PTR, C.c_char_p, U32)
         self.number_value = _bind(cf, "CFNumberGetValue", C.c_bool, PTR, C.c_long, PTR)
@@ -60,8 +72,6 @@ class _Native:
         self.number_type = _bind(cf, "CFNumberGetTypeID", C.c_ulong)()
         self.cf_release = _bind(cf, "CFRelease", None, PTR)
         self.current_loop = _bind(cf, "CFRunLoopGetCurrent", PTR)
-        self.add_source = _bind(cf, "CFRunLoopAddSource", None, PTR, PTR, PTR)
-        self.remove_source = _bind(cf, "CFRunLoopRemoveSource", None, PTR, PTR, PTR)
         self.run_loop = _bind(cf, "CFRunLoopRunInMode", I32, PTR, C.c_double, C.c_bool)
         self.default_mode = PTR.in_dll(cf, "kCFRunLoopDefaultMode")
 
@@ -83,28 +93,54 @@ class _Native:
         return None
 
     @contextmanager
-    def entries(self, iterator):
+    def entries(self, service_class):
+        matching = self.service_matching(service_class)
+        if not matching:
+            raise OSError("Could not create the IOKit USB matcher.")
+        iterator = U32()
+        _checked(self.matching_services(0, matching, C.byref(iterator)), "Enumerating USB devices")
         objects = []
         try:
-            while entry := self.iterator_next(iterator):
+            while entry := self.iterator_next(iterator.value):
                 objects.append(entry)
             yield objects
         finally:
             for entry in objects:
                 self.release(entry)
-            self.release(iterator)
+            self.release(iterator.value)
+
+    def belongs_to(self, entry, usb_id):
+        # Bind the HID collection to the USB device that supplied string #4.
+        # A matching VID/PID or serial number alone would not identify it.
+        parent = U32()
+        previous = entry
+        try:
+            while not self.parent_entry(previous, b"IOService", C.byref(parent)):
+                if previous != entry:
+                    self.release(previous)
+                previous = parent.value
+                registry_id = C.c_uint64()
+                _checked(self.registry_id(previous, C.byref(registry_id)), "Reading USB parent identity")
+                if registry_id.value == usb_id:
+                    return True
+        finally:
+            if previous != entry:
+                self.release(previous)
+        return False
 
     @contextmanager
-    def interface(self, service, plugin_id, interface_id):
+    def device_interface(self, service):
         plugin = PTR()
         handle = PTR()
-        plugin_type = self.constant_uuid(None, *bytes.fromhex(plugin_id))
+        # kIOUSBDeviceUserClientTypeID
+        plugin_type = self.constant_uuid(None, *bytes.fromhex("9dc7b7809ec011d4a54f000a27052861"))
         # kIOCFPlugInInterfaceID
         plugin_interface = self.constant_uuid(None, *bytes.fromhex("c244e858109c11d491d40050e4c6426f"))
         _checked(self.create_plugin(service, plugin_type, plugin_interface, C.byref(plugin), C.byref(I32())),
                  "Creating USB plug-in")
         try:
-            uuid = _UUID((U8 * 16).from_buffer_copy(bytes.fromhex(interface_id)))
+            # kIOUSBDeviceInterfaceID300
+            uuid = _UUID((U8 * 16).from_buffer_copy(bytes.fromhex("396104f7943d489390f169bd6cf5c2eb")))
             _checked(_method(plugin, 1, I32, _UUID, P(PTR))(uuid, C.byref(handle)),  # QueryInterface
                      "Opening USB plug-in interface")
         finally:
@@ -116,9 +152,10 @@ class _Native:
 
 
 class _Device:
-    def __init__(self, native, handle, vendor_id, product_ids, stack):
+    def __init__(self, native, handle, usb_entry, vendor_id, product_ids, stack):
         self._native = native
         self._device = handle
+        self._usb_entry = usb_entry
         self._stack = stack
         self._pending = None
         vendor, product = U16(), U16()
@@ -150,95 +187,88 @@ class _Device:
     def bootloader_marker(self):
         languages = self._string_descriptor(0, 0)
         language = int.from_bytes(languages[:2], "little")
-        return self._string_descriptor(4, language).decode("utf-16-le", errors="replace")
+        if not language:
+            raise OSError("USB device did not advertise a string language ID.")
+        try:
+            return self._string_descriptor(4, language).decode("utf-16-le")
+        except UnicodeDecodeError as error:
+            raise OSError("USB string descriptor #4 is not valid UTF-16LE.") from error
 
     def prepare(self):
         native, stack = self._native, self._stack
-        request = (U16 * 4)(3, 0xFFFF, 0xFFFF, 0)  # HID class, any subclass/protocol, alt 0
-        iterator = U32()
-        _checked(_method(self._device, 28, I32, P(U16), P(U32))(request, C.byref(iterator)),
-                 "CreateInterfaceIterator")
-        entries = stack.enter_context(native.entries(iterator.value))
-        if len(entries) != 1:
-            raise OSError("Expected exactly one USB HID interface.")
-        interface = stack.enter_context(native.interface(
-            entries[0], "2d9786c69ef311d4ad51000a27052861", "bceaaddc884d4f27834036d69fab90f6"))
-        _checked(_method(interface, 44, I32)(), "USBInterfaceOpenSeize")
-        stack.callback(_method(interface, 9, I32))  # USBInterfaceClose
+        usb_id = C.c_uint64()
+        _checked(native.registry_id(self._usb_entry, C.byref(usb_id)), "Reading USB device identity")
+        with native.entries(b"IOHIDDevice") as entries:
+            devices = [entry for entry in entries if native.belongs_to(entry, usb_id.value)]
+            if len(devices) != 1:
+                raise OSError("Expected exactly one macOS HID device belonging to the verified USB stagebox.")
+            entry = devices[0]
+            if any(native.number(entry, key) != REPORT_SIZE
+                   for key in (b"MaxInputReportSize", b"MaxOutputReportSize")):
+                raise OSError("Expected 63-byte macOS HID input and output reports.")
+            hid = native.hid_create(None, entry)
+            if not hid:
+                raise OSError("Could not create the stagebox HID handle.")
+        stack.callback(native.cf_release, hid)
+        _checked(native.hid_open(hid, 1), "Opening the stagebox HID device exclusively")
+        stack.callback(native.hid_close, hid, 1)  # kIOHIDOptionsTypeSeizeDevice
+        self._hid = hid
 
-        count = U8()
-        _checked(_method(interface, 19, I32, P(U8))(C.byref(count)), "GetNumEndpoints")
-        pipe_properties = _method(interface, 26, I32, U8, P(U8), P(U8), P(U8), P(U16), P(U8))
-        pipes = {0: [], 1: []}  # USB OUT and IN
-        for pipe in range(1, count.value + 1):
-            direction, number, kind, packet, interval = U8(), U8(), U8(), U16(), U8()
-            _checked(pipe_properties(pipe, C.byref(direction), C.byref(number), C.byref(kind),
-                                     C.byref(packet), C.byref(interval)), "GetPipeProperties")
-            if kind.value == 3 and direction.value in pipes and packet.value >= REPORT_SIZE:
-                pipes[direction.value].append(pipe)
-        if len(pipes[0]) != 1 or len(pipes[1]) != 1:
-            raise OSError("Expected one 63-byte-capable HID interrupt endpoint in each direction.")
-        self._out_pipe, self._in_pipe = pipes[0][0], pipes[1][0]
+        self._reports = deque()
 
-        source = PTR()
-        _checked(_method(interface, 4, I32, P(PTR))(C.byref(source)), "CreateInterfaceAsyncEventSource")
-        stack.callback(native.cf_release, source)
+        @HID_CALLBACK
+        def arrived(_context, status, _sender, kind, report_id, data, length):
+            report = (C.string_at(data, length)
+                      if not status and kind == 0 and report_id == 0 and length == REPORT_SIZE else b"")
+            self._reports.append((status, report))
+
+        self._input = (C.create_string_buffer(REPORT_SIZE), arrived)
+        native.hid_register(hid, self._input[0], REPORT_SIZE, arrived, None)
         loop = native.current_loop()
-        native.add_source(loop, source, native.default_mode)
-        stack.callback(native.remove_source, loop, source, native.default_mode)
-        self._read_async = _method(interface, 33, I32, U8, PTR, U32, CALLBACK, PTR)
-        self._write_async = _method(interface, 34, I32, U8, PTR, U32, CALLBACK, PTR)
-        self._abort = _method(interface, 28, I32, U8)
+        native.hid_schedule(hid, loop, native.default_mode)
+        stack.callback(native.hid_unschedule, hid, loop, native.default_mode)
 
-    def _transfer(self, start, pipe, buf, timeout):
-        result = []
-
-        @CALLBACK
-        def finished(_context, status, transferred):
-            result.append((status, transferred or 0))
-
-        # IOKit does not apply its synchronous pipe timeouts to interrupt I/O.
-        # Keep the buffer and callback live through close if abort is needed.
-        self._pending = (buf, finished)
-        try:
-            _checked(start(pipe, buf, len(buf), finished, None), "Submitting HID transfer")
-            deadline = monotonic() + timeout
-            while not result and (remaining := deadline - monotonic()) > 0:
-                self._native.run_loop(self._native.default_mode, remaining, True)
-            if not result:
-                raise TimeoutError("USB HID transfer timed out.")
-        finally:
-            if result:
-                self._pending = None
-            else:
-                self._abort(pipe)
-        status, transferred = result[0]
-        _checked(status, "USB HID transfer")
-        if transferred > len(buf):
-            raise OSError("Invalid USB HID transfer length.")
-        return transferred
+    def _wait(self, results, timeout):
+        deadline = monotonic() + timeout
+        while not results and (remaining := deadline - monotonic()) > 0:
+            self._native.run_loop(self._native.default_mode, remaining, True)
+        if not results:
+            raise TimeoutError("USB HID transfer timed out.")
 
     def write(self, report):
-        return self._transfer(self._write_async, self._out_pipe, C.create_string_buffer(report, len(report)), 1)
+        if len(report) != REPORT_SIZE:
+            raise OSError("Invalid USB HID report length.")
+        result = []
+
+        @HID_CALLBACK
+        def finished(_context, status, _sender, _kind, _report_id, _data, _length):
+            result.append(status)
+
+        # The OS owns transfer completion. On a timeout leave these objects
+        # live until unschedule/close releases the HID handle.
+        buf = C.create_string_buffer(report, len(report))
+        self._pending = (buf, finished)
+        _checked(self._native.hid_write(self._hid, 1, 0, buf, len(buf), 1000.0, finished, None),
+                 "Submitting HID output report")
+        self._wait(result, 1.25)
+        self._pending = None
+        _checked(result[0], "Writing USB HID report")
+        return len(report)
 
     def read(self):
-        buf = C.create_string_buffer(REPORT_SIZE)
-        return buf.raw[:self._transfer(self._read_async, self._in_pipe, buf, 2)]
+        self._wait(self._reports, 2)
+        status, report = self._reports.popleft()
+        _checked(status, "Reading USB HID report")
+        return report
 
 
 @contextmanager
 def open_device(vendor_id, product_ids):
     native = _Native()
-    matching = native.service_matching(b"IOUSBHostDevice")
-    if not matching:
-        raise OSError("Could not create the IOKit USB matcher.")
-    iterator = U32()
-    _checked(native.matching_services(0, matching, C.byref(iterator)), "Enumerating USB devices")
     with ExitStack() as stack:
-        entries = stack.enter_context(native.entries(iterator.value))
+        entries = stack.enter_context(native.entries(b"IOUSBHostDevice"))
         entry = only_target([e for e in entries if native.number(e, b"idVendor") == vendor_id
                              and native.number(e, b"idProduct") in product_ids])
-        handle = stack.enter_context(native.interface(
-            entry, "9dc7b7809ec011d4a54f000a27052861", "396104f7943d489390f169bd6cf5c2eb"))
-        device = _Device(native, handle, vendor_id, product_ids, stack)
+        handle = stack.enter_context(native.device_interface(entry))
+        device = _Device(native, handle, entry, vendor_id, product_ids, stack)
         yield device

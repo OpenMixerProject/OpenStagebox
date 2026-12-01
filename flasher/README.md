@@ -11,7 +11,7 @@ This Python CLI installs stock Behringer v3.1 firmware over the stagebox's USB s
 
 ## Requirements
 
-Use Python 3.10 or newer. The flasher uses only Python's standard library and the operating system's USB APIs. There are no pip packages, Homebrew installs, or replacement drivers.
+Use Python 3.9 or newer. The flasher uses only Python's standard library and the operating system's USB APIs. There are no pip packages, Homebrew installs, or replacement drivers.
 
 - **Windows:** use the normal Windows USB HID driver. Do not replace it with WinUSB or a Zadig driver.
 - **macOS:** approve the USB accessory connection if prompted. If IOKit denies access to the stagebox, try with `sudo` and the full path to your Python interpreter.

@@ -7,7 +7,6 @@ from itertools import count
 
 from stagebox_usb import REPORT_SIZE, only_target
 
-
 _DWORD = c.c_uint32
 _BOOL = c.c_int32
 _BOOLEAN = c.c_ubyte  # HID's BOOLEAN is one byte, unlike Win32 BOOL.
@@ -250,9 +249,13 @@ def open_device(vendor_id, product_ids):
     api = _WindowsAPI()
     kernel = api.kernel
     product_ids = set(product_ids)
+    usb_ids = tuple(f"vid_{vendor_id:04x}&pid_{pid:04x}" for pid in product_ids)
     candidates = []
     with ExitStack() as handles:
         for path in _device_paths(api):
+            # The path may indicate an unreadable candidate, but only real
+            # attributes on an open handle can authorize a device.
+            candidate_path = any(usb_id in path.lower() for usb_id in usb_ids)
             share = 0x01 | 0x02  # FILE_SHARE_READ | FILE_SHARE_WRITE
             flags = 0x40000000  # FILE_FLAG_OVERLAPPED
             access = 0x80000000 | 0x40000000  # GENERIC_READ | GENERIC_WRITE
@@ -264,12 +267,16 @@ def open_device(vendor_id, product_ids):
                 # toward ambiguity. Never reopen it to upgrade access in prepare().
                 handle = kernel.CreateFileW(path, 0, share, None, 3, flags, None)
                 if handle == _INVALID_HANDLE:
+                    if candidate_path:
+                        raise _winerror("Opening a possible stagebox")
                     continue
             keep = False
             try:
                 attributes = _Attributes(Size=c.sizeof(_Attributes))
-                if (api.hid.HidD_GetAttributes(handle, c.byref(attributes))
-                        and attributes.VendorID == vendor_id and attributes.ProductID in product_ids):
+                if not api.hid.HidD_GetAttributes(handle, c.byref(attributes)):
+                    if candidate_path:
+                        raise _winerror("Reading a possible stagebox's USB identity")
+                elif attributes.VendorID == vendor_id and attributes.ProductID in product_ids:
                     candidates.append(_Device(api, handle, attributes.ProductID, access_error))
                     handles.callback(kernel.CloseHandle, handle)
                     keep = True
