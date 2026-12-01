@@ -248,7 +248,7 @@ class _Device:
         # live until unschedule/close releases the HID handle.
         buf = C.create_string_buffer(report, len(report))
         self._pending = (buf, finished)
-        _checked(self._native.hid_write(self._hid, 1, 0, buf, len(buf), 1000.0, finished, None),
+        _checked(self._native.hid_write(self._hid, 1, 0, buf, len(buf), 1.0, finished, None),
                  "Submitting HID output report")
         self._wait(result, 1.25)
         self._pending = None
