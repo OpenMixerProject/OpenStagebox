@@ -1,0 +1,19 @@
+# Synthesis analysis only: no board I/O delays or pin assignments.
+# The two DCM CLKFX outputs inherit the 16 MHz input period (100/50 MHz).
+NET "fpgaclk" TNM_NET = "S16_IN";
+TIMESPEC TS_S16_IN = PERIOD "S16_IN" 62.5 ns HIGH 50%;
+# REF/2 is a fabric divider. An absolute period does not prove its phase.
+NET "logic/mii_clk" TNM_NET = "S16_MII_CORE";
+NET "logic/bridge/mii" TNM_NET = "S16_MII_BRIDGE";
+TIMEGRP "S16_MII" = "S16_MII_CORE" "S16_MII_BRIDGE";
+
+TIMESPEC TS_S16_MII = PERIOD "S16_MII" 40 ns HIGH 50%;
+
+# XST TIMEGRP resolves the Verilog Q net, not the mapped flip-flop name.
+# Each destination is stage 0 only; no Q path or entire domain is cut.
+TIMEGRP "S16_EVENT_META" = FFS("logic/cpu_packets_receive_time_n1_ticks/event_sync<0>" "logic/cpu_packets_receive_time_n2_ticks/event_sync<0>" "logic/cpu_packets_transmit_time/event_sync<0>" "logic/cpu_packets_receive_time_n1_ticks/return_sync<0>" "logic/cpu_packets_receive_time_n2_ticks/return_sync<0>" "logic/cpu_packets_transmit_time/return_sync<0>");
+TIMEGRP "S16_PACKET_META" = FFS("logic/cpu_packets_packet_wire/rx_in<0>" "logic/cpu_packets_packet_wire/rx_back<0>" "logic/cpu_packets_packet_wire/overflow_in<0>" "logic/cpu_packets_packet_wire/overflow_back<0>" "logic/cpu_packets_packet_wire/tx_in<0>" "logic/cpu_packets_packet_wire/tx_back<0>");
+TIMEGRP "S16_MCU_META" = FFS("logic/control/pins_meta<0>" "logic/control/pins_meta<1>" "logic/control/pins_meta<2>" "logic/control/pins_meta<3>");
+TIMESPEC TS_S16_EVENT_META = FROM FFS TO "S16_EVENT_META" TIG;
+TIMESPEC TS_S16_PACKET_META = FROM FFS TO "S16_PACKET_META" TIG;
+TIMESPEC TS_S16_MCU_META = FROM PADS TO "S16_MCU_META" TIG;

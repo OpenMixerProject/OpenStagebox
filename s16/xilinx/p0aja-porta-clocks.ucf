@@ -1,0 +1,11 @@
+# Clock-group analysis only, not a board UCF. No LOCs, I/O budgets or exemptions.
+# X32-Spartan uses a 16 MHz primary clock. The S16 lab top assumes that
+# same input and uses two CLKFX outputs (25/4 for SYS, 25/8 for RMII REF).
+NET "fpgaclk" TNM_NET = "S16_IN";
+TIMESPEC TS_S16_IN = PERIOD "S16_IN" 62.5 ns HIGH 50%;
+
+# The RMII adapter divides REF by two in fabric (not another DCM output).
+# Keep a common period reference (62.5/1.5625 = 40 ns). Divider startup
+# phase, insertion delay and crossings still require post-route review.
+NET "board/logic/mii_clk" TNM_NET = "S16_MII";
+TIMESPEC TS_S16_MII = PERIOD "S16_MII" TS_S16_IN / 1.5625 HIGH 50%;
