@@ -1,0 +1,3 @@
+[submodule "fw/ext/lwip"]
+	path = fw/ext/lwip
+	url = https://github.com/lwip-tcpip/lwip.git

@@ -1,0 +1,10 @@
+# Allow non-root access to the S32/DL32 (and siblings) USB-HID update
+# bootloader. It enumerates when USB is plugged in at power-on, e.g.
+#   1397:00f7 "BEHRINGER S32  03.00"
+# Install:
+#   sudo cp tools/99-behringer-update.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+KERNEL=="hidraw*", ATTRS{idVendor}=="1397", ATTRS{idProduct}=="00d6", GROUP="plugdev", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="1397", ATTRS{idProduct}=="00f7", GROUP="plugdev", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="1397", ATTRS{idProduct}=="00d2", GROUP="plugdev", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="1397", ATTRS{idProduct}=="00f6", GROUP="plugdev", MODE="0660", TAG+="uaccess"
