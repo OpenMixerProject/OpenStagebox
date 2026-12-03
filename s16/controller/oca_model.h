@@ -44,6 +44,9 @@ void s16_oca_reset(void);
 void s16_oca_board_profile(bool has_routes);
 void s16_oca_poll(uint32_t now_ms);
 bool s16_oca_service_preamps(uint32_t now_ms, s16_preamp_send send);
+/* The desired preamp words (gain | S16_PHANTOM_BIT) AES70 exposes; the panel
+ * edits the same array so both controllers see one state. */
+uint8_t *s16_oca_preamps(void);
 /* Desired endpoints, not live connections. Slot 0=TX A inputs 1..8,
  * 1=TX B inputs 9..16, 2=RX XLR Out 1..8.
  * Numeric IPv4 (239.1.2.3 = 0xef010203); accept 224/4 or zero (disabled). Ports 1..65535

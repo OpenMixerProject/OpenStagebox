@@ -50,6 +50,8 @@ void s16_oca_poll(uint32_t now_ms)
     s16_preamp_poll(&s16_preamp_state, now_ms, desired);
 }
 
+uint8_t *s16_oca_preamps(void) { return desired; }
+
 bool s16_oca_service_preamps(uint32_t now_ms, s16_preamp_send send)
 {
     return send && s16_preamp_service(&s16_preamp_state, now_ms, desired, send);

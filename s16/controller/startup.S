@@ -14,7 +14,7 @@ s16_vectors:
     .word Unexpected_Handler   /* DebugMonitor */
     .word 0                     /* Reserved */
     .word Unexpected_Handler   /* PendSV */
-    .word Unexpected_Handler   /* SysTick */
+    .word SysTick_Handler      /* SysTick: 1 ms, board.c */
     .rept 40                     /* Through stock slot 55; no external IRQ enabled. */
     .word Unexpected_Handler
     .endr
