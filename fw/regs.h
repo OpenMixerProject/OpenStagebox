@@ -8,11 +8,12 @@
 #define OA_CORE_INFO                                0x00000800u
 #define OA_CORE_VERSION                             0x00000804u
 #define OA_CORE_CONFIG                              0x00000808u
-#define OA_CORE_STATUS                              0x0000080cu
 #define OA_MEM_ROUTING                              0x80000000u
 #define OA_MEM_ROUTING_SIZE                         65536u
 #define OA_MEM_AES67                                0x90000000u
 #define OA_MEM_AES67_SIZE                           131072u
+#define OA_MEM_CLKCTL                               0xa0000000u
+#define OA_MEM_CLKCTL_SIZE                          65536u
 #define OA_MEM_CSR                                  0x00000000u
 #define OA_MEM_CSR_SIZE                             65536u
 

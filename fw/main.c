@@ -10,6 +10,8 @@
  *     fallback, ARP, ping, IGMP memberships for PTP and the RX streams,
  *   - announces the TX streams with SAP/SDP (sap.c) and is remote controlled
  *     with AES70 (aes70_dev.c, aes70_net.c; found through mDNS),
+ *   - speaks the aux protocol of the X32 / M32 on the AES50 port: preamp gain
+ *     and phantom power from the console (aes50aux.c),
  *   - shows the state on the LEDs and offers a console on the debug UART
  *     (PB6 TX / PB7 RX, 38400 8N1) and on the USB port (CDC-ACM, see
  *     usbcdc.c). Numbers on the console are hex unless
@@ -30,6 +32,7 @@
 #include "dev.h"
 #include "sap.h"
 #include "aes70_net.h"
+#include "aes50aux.h"
 #include "aes70_model.h"
 #include "lwip/dhcp.h"
 #include "lwip/autoip.h"
@@ -99,8 +102,21 @@ static int fpga_bringup(void)
     put_reg(" tx ", sb_get(A67_AES67_CSR_SYSTEM_CFG_TX));
     con_puts("\n");
     if (info >> 24 != PLATFORM_ID) con_puts("FPGA: warning, not the " BITSTREAM " platform\n");
-    if ((info & 0xFF) != LINES || (info >> 8 & 0xFF) != LINES)
-        con_puts("FPGA: warning, other number of TDM lines than this firmware expects - routing will be wrong\n");
+    /* clock select and AES50 registers: since core version 4 */
+    aes50_ports = sb_get(OA_CORE_VERSION) >= 0x00040000u ? (uint8_t)(info >> 16 & 0xF) : 0;
+    if (aes50_ports > MAX_AES50) aes50_ports = MAX_AES50;
+    /* default routing with an AES50 port, once: a reload keeps what was set since */
+    static uint8_t defaults_done;
+    if (!defaults_done && (info >> 16 & 0xF)) dev_defaults_aes50();
+    defaults_done = 1;
+    /* size of the routing matrix: TDM lines in / out of this bitstream */
+    lines_in = (uint8_t)(info & 0xFF);
+    lines_out = (uint8_t)(info >> 8 & 0xFF);
+    if (lines_in > MAX_LINES || lines_out > MAX_LINES) {
+        con_puts("FPGA: warning, more TDM lines than this firmware has room for - the rest is not routed\n");
+        if (lines_in > MAX_LINES) lines_in = MAX_LINES;
+        if (lines_out > MAX_LINES) lines_out = MAX_LINES;
+    }
     if (sb_get(A67_AES67_CSR_SYSTEM_CFG_FLAGS) & 1)
         con_puts("FPGA: warning, bitstream expects PTP in software - no clock sync with this firmware\n");
 
@@ -119,6 +135,7 @@ static int fpga_bringup(void)
     sb_write(A67_AES67_CSR_RESET, 0);
 
     fpga_ok = 1;
+    aes50aux_start();
     return 1;
 }
 
@@ -178,6 +195,7 @@ static void status(void)
     con_puts("  rx mute "); con_hex(st >> 20 & 0xFF, 2);
     if (st & ST_RX_OVERFLOW) con_puts("  host rx overflow");
     con_puts("\n");
+    aes50aux_status();
 }
 
 /* Mute lines of the analog side, as the stock main loop: muted without a
@@ -227,8 +245,8 @@ static const char help[] =
     "                                  dst 00..07 D/A, 08..0f aux connector, 10 11 phones, 18..47 AES50 TX, 48..67 AES67 TX\n"
     "                                  src 01..10 A/D, 19..48 AES50 RX, 49..68 AES67 RX\n"
 #else
-    "                                  dst 00..0f D/A, 10..1f UltraNet, 20..3f AES67 TX\n"
-    "                                  src 01..20 A/D, 21..40 AES67 RX\n"
+    "                                  dst 00..0f D/A, 10..1f UltraNet, 20..3f AES67 TX, 40..6f AES50 TX\n"
+    "                                  src 01..20 A/D, 21..40 AES67 RX, 41..70 AES50 RX\n"
 #endif
     "tx slot group first n           TX stream: n channels from TX channel first, 1 ms packets\n"
     "tx slot off\n"
@@ -372,11 +390,13 @@ static void execute(void)
     }
     else if (!strcmp(c, "o") && hex(&a) && hex(&d)) { if (sb_write(a, d)) con_puts("no answer\n"); }
     else if (!strcmp(c, "rt")) {
-        if (hex(&a) && hex(&d) && a < CHANNELS && d <= CHANNELS) { routing_set(a, d); aes70_core_set_dirty(); }
-        else for (a = 0; a < CHANNELS; a++) {
+        if (hex(&a) && hex(&d)) {
+            if (routing_set(a, d)) con_puts("not in the matrix of this bitstream\n"); else aes70_core_set_dirty();
+        }
+        else for (a = 0; a < lines_out * 8u; a++) {
             if (!(a & 15)) { con_hex(a, 2); con_putc(':'); }
             con_putc(' '); con_hex(routing[a], 2);
-            if ((a & 15) == 15 || a == CHANNELS - 1) con_puts("\n");
+            if ((a & 15) == 15 || a == lines_out * 8u - 1) con_puts("\n");
         }
     }
     else if (!strcmp(c, "tx") && cmd_stream(0)) { }
@@ -487,6 +507,7 @@ int main(void)
         aes70_net_poll();
         console_poll();
         housekeeping();
+        aes50aux_poll();
         hw_poll();
     }
 }

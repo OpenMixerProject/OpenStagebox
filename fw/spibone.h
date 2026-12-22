@@ -14,6 +14,7 @@ uint32_t sb_get(uint32_t addr);                      /* 0 on error */
  * RAMs). "packed": four bytes per word, byte 4i+k in bits 8k+7..8k (Ethernet
  * buffers); n is the number of bytes. */
 int sb_write_words(uint32_t addr, const uint32_t *w, uint32_t n);
+int sb_read_words(uint32_t addr, uint32_t *w, uint32_t n);
 int sb_write_bytes(uint32_t addr, const uint8_t *b, uint32_t n);
 int sb_write_packed(uint32_t addr, const uint8_t *b, uint32_t n);
 int sb_read_packed(uint32_t addr, uint8_t *b, uint32_t n);

@@ -17,6 +17,22 @@
  *                                          +4 ChannelMap (RX channels 1..32)  +5 OutputDelay (samples)
  *   4000  "Clock"      4010 Role  4011 OffsetNs  4012 PathDelayNs  4013 Locked  4014 Grandmaster
  *                      4021 Priority1  4022 Priority2
+ *                      Only with an AES50 core in the bitstream (core version 4 and later):
+ *                      4030 Source        audio clock: 0 = automatic (AES67 while its port receives,
+ *                                         else the first AES50 port with a link), 1 = AES67,
+ *                                         2 + k = AES50 core k. The AES50 port that is the source
+ *                                         is the AES50 slave, all others are masters.
+ *                      4031 ActiveSource  the source in use, coded as above, 0 = none
+ *                      4040 + k "Aes50Link A" ..  OcaBooleanSensor: AES50 core k has a link
+ *                                         (the sync signal of the other side is good)
+ *   6000  "Build"      what the bitstream and this firmware were built with, each a list of
+ *                      numbers as text (read from the FPGA: core_info, core_version, system_cfg):
+ *                      6001 Core        "platform,version,lines_in,lines_out,aes50_ports,aes67"
+ *                                       (platform: 3 S16, 4 DLS32; version in hex; TDM lines of 8 channels)
+ *                      6002 Aes67Rx     "max_streams,channels,buffer_depth"
+ *                      6003 Aes67Tx     "max_streams,channels,buffer_depth"
+ *                      6004 Aes67Flags  "ptp_in_software,static_ptp_config,metering"
+ *                      6005 Firmware    "tx_slots,rx_slots,inputs,max_lines": what the firmware uses / has room for
  *   5000  "Network"    5001 IPAddress  5002 MACAddress  5010 SAPAnnounce
  *
  * Object numbers and roles follow the AES67 project's own device where both
@@ -160,7 +176,7 @@ static int rt_set(const struct oca_object *obj, uint8_t prop, const struct oca_v
 {
     uint8_t src[8];
     (void)prop;
-    if (parse_list(v->str, src, 8, 0, CHANNELS, 0) != 8) return -EINVAL;
+    if (obj->arg >= lines_out || parse_list(v->str, src, 8, 0, lines_in * 8u, 0) != 8) return -EINVAL;
     for (uint32_t i = 0; i < 8; i++) routing_set(obj->arg * 8u + i, src[i]);
     return 0;
 }
@@ -270,11 +286,19 @@ static int rx_set(const struct oca_object *obj, uint8_t prop, const struct oca_v
 }
 
 /* ---- clock and network: arg = field ---- */
-enum { C_ROLE, C_OFFSET, C_DELAY, C_LOCKED, C_GM, C_PRIO1, C_PRIO2, N_IP, N_MAC, N_SAP };
+enum { C_ROLE, C_OFFSET, C_DELAY, C_LOCKED, C_GM, C_PRIO1, C_PRIO2, N_IP, N_MAC, N_SAP,
+       B_CORE, B_RX, B_TX, B_FLAGS, B_FW, C_SOURCE, C_ACTIVE, C_AES50_LINK /* + core */ };
+
+/* numbers separated by commas */
+static char *put_nums(char *p, const uint32_t *v, uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++) { if (i) *p++ = ','; p = put_dec(p, v[i]); }
+    return p;
+}
 
 static int misc_get(const struct oca_object *obj, uint8_t prop, struct oca_value *v)
 {
-    uint32_t st, hi, lo;
+    uint32_t st, hi, lo, x[4];
     char *p = v->str;
     (void)prop;
     switch (obj->arg) {
@@ -294,10 +318,37 @@ static int misc_get(const struct oca_object *obj, uint8_t prop, struct oca_value
         }
         break;
     case C_PRIO1: case C_PRIO2: v->u8 = ptp_prio[obj->arg - C_PRIO1]; v->min = 0; v->max = 255; break;
+    case C_SOURCE: v->u8 = clk_source; v->min = 0; v->max = (float)(CLK_AES50 + aes50_ports - 1); break;
+    case C_ACTIVE: v->i32 = (int32_t)(sb_get(CLKSEL_STATUS) & 0xFF); v->min = 0; v->max = (float)(CLK_AES50 + aes50_ports - 1); break;
     case N_IP:  put_ipaddr(p, netif_ip4_addr(&ethif)->addr); break;
     case N_MAC: for (int i = 0; i < 6; i++) { if (i) *p++ = ':'; p = put_hex2(p, mac[i]); } break;
     case N_SAP: v->b = sap_enabled; break;
-    default: return -EINVAL;
+    case B_CORE:                        /* core_info: platform, 000, aes67, aes50 ports, lines out, lines in */
+        st = sb_get(OA_CORE_INFO);
+        lo = sb_get(OA_CORE_VERSION);
+        p = put_dec(p, st >> 24); *p++ = ',';
+        for (int i = 3; i >= 0; i--) p = put_hex2(p, (uint8_t)(lo >> (8 * i)));
+        *p++ = ',';
+        x[0] = st & 0xFF; x[1] = st >> 8 & 0xFF; x[2] = st >> 16 & 0xF; x[3] = st >> 20 & 1;
+        put_nums(p, x, 4);
+        break;
+    case B_RX: case B_TX:               /* system_cfg: max streams, channels, buffer depth */
+        st = sb_get(obj->arg == B_RX ? A67_AES67_CSR_SYSTEM_CFG_RX : A67_AES67_CSR_SYSTEM_CFG_TX);
+        x[0] = st & 0xFF; x[1] = st >> 8 & 0xFF; x[2] = st >> 16;
+        put_nums(p, x, 3);
+        break;
+    case B_FLAGS:
+        st = sb_get(A67_AES67_CSR_SYSTEM_CFG_FLAGS);
+        x[0] = st & 1; x[1] = st >> 1 & 1; x[2] = st >> 2 & 1;
+        put_nums(p, x, 3);
+        break;
+    case B_FW:
+        x[0] = TX_SLOTS; x[1] = RX_SLOTS; x[2] = INPUTS; x[3] = MAX_LINES;
+        put_nums(p, x, 4);
+        break;
+    default:
+        if (obj->arg < C_AES50_LINK || obj->arg >= C_AES50_LINK + aes50_ports) return -EINVAL;
+        v->b = sb_get(AES50_STATUS(obj->arg - C_AES50_LINK)) & 1;
     }
     return 0;
 }
@@ -308,6 +359,7 @@ static int misc_set(const struct oca_object *obj, uint8_t prop, const struct oca
     switch (obj->arg) {
     case C_PRIO1: case C_PRIO2: ptp_prio[obj->arg - C_PRIO1] = v->u8; ptp_apply(); break;
     case N_SAP: sap_enabled = v->b; break;
+    case C_SOURCE: if (clk_source_set(v->u8)) return -EINVAL; break;
     default: return -EINVAL;
     }
     return 0;
@@ -442,11 +494,12 @@ static void block(uint32_t ono, const char *role, uint32_t owner)
 void aes70_dev_build(void)
 {
 #ifdef MODEL_S16
-    static const char *const rt[LINES] = { "DA 1-8", "Aux 1-8", "Phones",
+    static const char *const rt[MAX_LINES] = { "DA 1-8", "Aux 1-8", "Phones",
                                            "A50 1-8", "A50 9-16", "A50 17-24", "A50 25-32", "A50 33-40", "A50 41-48",
                                            "TX 1-8", "TX 9-16", "TX 17-24", "TX 25-32" };
 #else
-    static const char *const rt[LINES] = { "DA 1-8", "DA 9-16", "P16 A", "P16 B", "TX 1-8", "TX 9-16", "TX 17-24", "TX 25-32" };
+    static const char *const rt[MAX_LINES] = { "DA 1-8", "DA 9-16", "P16 A", "P16 B", "TX 1-8", "TX 9-16", "TX 17-24", "TX 25-32",
+                                               "A50 1-8", "A50 9-16", "A50 17-24", "A50 25-32", "A50 33-40", "A50 41-48" };
 #endif
     static const char *const pg[4] = { "Gain 1-8", "Gain 9-16", "Gain 17-24", "Gain 25-32" };
     static const char *const pp[4] = { "Phantom 1-8", "Phantom 9-16", "Phantom 17-24", "Phantom 25-32" };
@@ -461,7 +514,8 @@ void aes70_dev_build(void)
     block(OCA_ONO_ROOT_BLOCK, "Root", 0);
 
     block(1000, "Routing", OCA_ONO_ROOT_BLOCK);
-    for (uint32_t i = 0; i < LINES; i++) add(1001 + i, &k_str_act, rt[i], 1000, i, rt_get, rt_set);
+    /* one object per output line of the bitstream (all of them while the FPGA did not answer) */
+    for (uint32_t i = 0; i < (lines_out ? lines_out : MAX_LINES); i++) add(1001 + i, &k_str_act, rt[i], 1000, i, rt_get, rt_set);
 
     block(2000, "Preamps", OCA_ONO_ROOT_BLOCK);
     for (uint32_t i = 0; i < INPUTS / 8; i++) {
@@ -496,9 +550,22 @@ void aes70_dev_build(void)
     add(4014, &k_str_sen,  "Grandmaster", 4000, C_GM,     misc_get, 0);
     add(4021, &k_u8_act,   "Priority1",   4000, C_PRIO1,  misc_get, misc_set);
     add(4022, &k_u8_act,   "Priority2",   4000, C_PRIO2,  misc_get, misc_set);
+    if (aes50_ports) {
+        static const char *const link[MAX_AES50] = { "Aes50Link A", "Aes50Link B", "Aes50Link C", "Aes50Link D" };
+        add(4030, &k_u8_act,   "Source",       4000, C_SOURCE, misc_get, misc_set);
+        add(4031, &k_i32_sen,  "ActiveSource", 4000, C_ACTIVE, misc_get, 0);
+        for (uint32_t k = 0; k < aes50_ports; k++) add(4040 + k, &k_bool_sen, link[k], 4000, C_AES50_LINK + k, misc_get, 0);
+    }
 
     block(5000, "Network", OCA_ONO_ROOT_BLOCK);
     add(5001, &k_str_sen,  "IPAddress",   5000, N_IP,  misc_get, 0);
     add(5002, &k_str_sen,  "MACAddress",  5000, N_MAC, misc_get, 0);
     add(5010, &k_bool_act, "SAPAnnounce", 5000, N_SAP, misc_get, misc_set);
+
+    block(6000, "Build", OCA_ONO_ROOT_BLOCK);
+    add(6001, &k_str_sen,  "Core",        6000, B_CORE,  misc_get, 0);
+    add(6002, &k_str_sen,  "Aes67Rx",     6000, B_RX,    misc_get, 0);
+    add(6003, &k_str_sen,  "Aes67Tx",     6000, B_TX,    misc_get, 0);
+    add(6004, &k_str_sen,  "Aes67Flags",  6000, B_FLAGS, misc_get, 0);
+    add(6005, &k_str_sen,  "Firmware",    6000, B_FW,    misc_get, 0);
 }

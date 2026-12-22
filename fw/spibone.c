@@ -127,6 +127,21 @@ int sb_write_words(uint32_t addr, const uint32_t *w, uint32_t n)
     return 0;
 }
 
+int sb_read_words(uint32_t addr, uint32_t *w, uint32_t n)
+{
+    while (n) {
+        uint32_t c = n > CHUNK ? CHUNK : n;
+        burst_start(0x03, addr, c);
+        for (uint32_t i = 0; i < c; i++) {
+            if (wait_for(0x01)) return finish(-1);
+            w[i] = get32();
+        }
+        finish(0);
+        addr += 4 * c; w += c; n -= c;
+    }
+    return 0;
+}
+
 int sb_write_bytes(uint32_t addr, const uint8_t *b, uint32_t n)
 {
     while (n) {

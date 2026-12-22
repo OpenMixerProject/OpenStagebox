@@ -13,7 +13,10 @@ uint8_t  mac[6];
 char     dev_model[5];
 char     dev_name[DEV_NAME_MAX];
 int      fpga_ok;
-uint8_t  routing[CHANNELS];
+uint8_t  lines_in, lines_out;
+uint8_t  aes50_ports;
+uint8_t  clk_source = CLK_AUTO;
+uint8_t  routing[MAX_CHANNELS];
 struct tx_stream tx_streams[TX_SLOTS];
 struct rx_stream rx_streams[RX_SLOTS];
 uint8_t  ptp_prio[2] = { 128, 128 };
@@ -72,6 +75,7 @@ void dev_defaults(void)
     for (int i = 0; i < 16; i++) routing[DST_P16 + i] = (uint8_t)(SRC_NET + 16 + i + 1);  /* RX 17..32 -> UltraNet */
 #endif
     for (int i = 0; i < INPUTS; i++) routing[DST_NET + i] = (uint8_t)(SRC_AD + i + 1);    /* A/D       -> TX       */
+    for (int i = 0; i < INPUTS; i++) routing[DST_AES50 + i] = (uint8_t)(SRC_AD + i + 1);  /* A/D       -> AES50 TX */
 
     for (uint32_t s = 0; s < TX_SLOTS; s++) {       /* 8 channels each to 239.69.<mac5>.<slot+1> */
         struct tx_stream *t = &tx_streams[s];
@@ -87,20 +91,30 @@ void dev_defaults(void)
     }
 }
 
+/* With an AES50 port the box is a stage box for the mixer on it: the D/A
+ * outputs play AES50 RX 1:1, as the inputs go to AES50 TX 1:1. */
+void dev_defaults_aes50(void)
+{
+    for (int i = 0; i < DA_OUTPUTS; i++) routing[DST_DA + i] = (uint8_t)(SRC_AES50 + i + 1);
+}
+
 /* S32 / DL32: the A/D converters put their eight channels on the TDM line
  * in reverse order (slot 0 = input 8 of the group). routing[] counts inputs
  * as on the front panel; this turns a source into what the FPGA has to be
  * told. */
 static uint32_t route_hw(uint32_t src)
 {
+    if (src > lines_in * 8u) return 0;      /* default route to a source this bitstream does not have */
     if (AD_REVERSED && src > SRC_AD && src <= SRC_AD + INPUTS) return ((src - SRC_AD - 1) ^ 7) + SRC_AD + 1;
     return src;
 }
 
-void routing_set(uint32_t dst, uint32_t src)
+int routing_set(uint32_t dst, uint32_t src)
 {
+    if (dst >= lines_out * 8u || src > lines_in * 8u) return -1;
     routing[dst] = (uint8_t)src;
     sb_write(OA_MEM_ROUTING + 4 * dst, route_hw(src));
+    return 0;
 }
 
 void tx_apply(uint32_t slot)
@@ -152,10 +166,19 @@ void ptp_apply(void)
     sb_write(A67_AES67_CSR_PTP_GM_PRIORITY2, ptp_prio[1]);
 }
 
+int clk_source_set(uint32_t src)
+{
+    if (src >= CLK_AES50 + aes50_ports) return -1;
+    clk_source = (uint8_t)src;
+    sb_write(CLKSEL_SELECT, src);
+    return 0;
+}
+
 void dev_apply(void)
 {
+    if (aes50_ports) sb_write(CLKSEL_SELECT, clk_source);
     preamp_apply(preamp);
-    for (uint32_t i = 0; i < CHANNELS; i++) sb_write(OA_MEM_ROUTING + 4 * i, route_hw(routing[i]));
+    for (uint32_t i = 0; i < lines_out * 8u; i++) sb_write(OA_MEM_ROUTING + 4 * i, route_hw(routing[i]));
     for (uint32_t s = 0; s < TX_SLOTS; s++) tx_apply(s);
     for (uint32_t s = 0; s < RX_SLOTS; s++) rx_apply(s);
     ptp_apply();
